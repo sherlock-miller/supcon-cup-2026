@@ -1,0 +1,21 @@
+# 中控杯 汪汪队 算法服务 依赖
+# =============================================
+# Web 框架
+fastapi>=0.110.0
+uvicorn[standard]>=0.27.0
+pydantic>=2.5.0
+
+# 深度学习
+torch>=2.1.0
+torchvision>=0.16.0
+ultralytics>=8.0.0      # YOLOv8 目标检测
+paddlepaddle>=2.6.0     # PaddleOCR 底层
+paddleocr>=2.7.0        # 中文 OCR
+
+# 图像处理
+Pillow>=10.0.0
+numpy>=1.24.0
+opencv-python>=4.8.0
+
+# 工具
+requests>=2.31.0

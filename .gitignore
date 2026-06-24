@@ -1,0 +1,36 @@
+# 虚拟环境
+.venv/
+venv/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# 模型权重（太大，需自行下载）
+weights/
+*.pth
+*.pt
+
+# 日志
+*.log
+
+# 官方资料（非本项目产出）
+example_code/
+updated_example/
+temp_pdf/
+sample_images/
+sample_analysis/
+markdown_output/
+平台中的测试图片及识别结果截图/
+
+# 临时文件
+test_server.py
+analyze_samples.py
+分析平台截图.py
+server.log
+预热.py-e
+
+# IDE
+.idea/
+.vscode/
