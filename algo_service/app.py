@@ -106,7 +106,10 @@ def _init_models():
     if _detector is None:
         from models.detector import get_detector
         _detector = get_detector()
-        logger.info("检测模型已加载")
+        if _detector.model is None:
+            logger.error("检测模型加载失败!")
+        else:
+            logger.info("检测模型已加载")
     if _ocr_engine is None:
         from models.ocr_engine import get_ocr_engine
         _ocr_engine = get_ocr_engine()

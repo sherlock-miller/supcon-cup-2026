@@ -51,12 +51,13 @@ def start_service():
     """启动算法服务"""
     log("启动算法服务...")
     env = {"HF_ENDPOINT": "https://hf-mirror.com"}
+    logfile = open(os.path.join(SERVICE_DIR, "server.log"), "w")
     subprocess.Popen(
         ["C:/Users/86193/anaconda3/python.exe", "-B", "app.py"],
         cwd=SERVICE_DIR,
         env={**__import__("os").environ, **env},
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stdout=logfile,
+        stderr=logfile,
     )
     # 等待服务就绪
     for _ in range(20):
