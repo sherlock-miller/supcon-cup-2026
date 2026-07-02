@@ -5,6 +5,9 @@
 """
 import os
 
+
+BASE_DIR = os.path.dirname(__file__)
+
 # ============================================================
 # 服务配置
 # ============================================================
@@ -67,3 +70,38 @@ MODEL_LAZY_LOAD = True  # 首次请求时加载模型
 MODEL_DIR = os.path.join(os.path.dirname(__file__), "weights")
 CLASSIFY_MODEL_PATH = os.path.join(MODEL_DIR, "classify_resnet50.pth")
 DETECT_MODEL_PATH = os.path.join(MODEL_DIR, "detect_yolov8n.pt")
+RUNTIME_DIR = os.path.join(BASE_DIR, ".runtime")
+ULTRALYTICS_CONFIG_DIR = os.path.join(RUNTIME_DIR, "ultralytics")
+MATPLOTLIB_CONFIG_DIR = os.path.join(RUNTIME_DIR, "matplotlib")
+HF_HOME_DIR = os.path.join(RUNTIME_DIR, "huggingface")
+HF_HUB_CACHE_DIR = os.path.join(HF_HOME_DIR, "hub")
+TRANSFORMERS_CACHE_DIR = os.path.join(HF_HOME_DIR, "transformers")
+EASYOCR_MODEL_DIR = os.path.join(RUNTIME_DIR, "easyocr", "models")
+EASYOCR_USER_NETWORK_DIR = os.path.join(RUNTIME_DIR, "easyocr", "user_network")
+
+
+def ensure_runtime_dirs() -> None:
+    """Prepare writable runtime directories before importing third-party SDKs."""
+    for path in (
+        RUNTIME_DIR,
+        ULTRALYTICS_CONFIG_DIR,
+        MATPLOTLIB_CONFIG_DIR,
+        HF_HOME_DIR,
+        HF_HUB_CACHE_DIR,
+        TRANSFORMERS_CACHE_DIR,
+        EASYOCR_MODEL_DIR,
+        EASYOCR_USER_NETWORK_DIR,
+    ):
+        os.makedirs(path, exist_ok=True)
+
+    # Keep all third-party runtime writes inside the project. This avoids
+    # denied access to C:\Users\...\AppData/.cache/.EasyOCR during platform runs.
+    os.environ.setdefault("YOLO_CONFIG_DIR", ULTRALYTICS_CONFIG_DIR)
+    os.environ.setdefault("MPLCONFIGDIR", MATPLOTLIB_CONFIG_DIR)
+    os.environ.setdefault("HF_HOME", HF_HOME_DIR)
+    os.environ.setdefault("HF_HUB_CACHE", HF_HUB_CACHE_DIR)
+    os.environ.setdefault("TRANSFORMERS_CACHE", TRANSFORMERS_CACHE_DIR)
+    os.environ.setdefault("EASYOCR_MODULE_PATH", os.path.join(RUNTIME_DIR, "easyocr"))
+    # The Anaconda base environment can load duplicate OpenMP runtimes when
+    # EasyOCR imports torch/scikit-image. Set before importing EasyOCR.
+    os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")

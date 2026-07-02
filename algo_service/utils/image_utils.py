@@ -7,6 +7,10 @@
 import io
 import base64
 import logging
+import time
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlparse
+from urllib.request import Request, urlopen
 from PIL import Image, ImageEnhance, ImageFilter
 import numpy as np
 
@@ -29,16 +33,37 @@ def load_image(image_data: dict) -> Image.Image:
 
 
 def _load_from_url(url: str) -> Image.Image:
-    from urllib.request import urlopen, Request
-    from urllib.error import URLError
-    try:
-        req = Request(url, headers={"User-Agent": USER_AGENT})
-        with urlopen(req, timeout=30) as resp:
-            img_bytes = resp.read()
-        return Image.open(io.BytesIO(img_bytes)).convert("RGB")
-    except URLError as e:
-        logger.error(f"下载图片失败: {url} — {e}")
-        raise
+    if not url:
+        raise ValueError("image.data 为空，无法从 URL 加载图片")
+
+    parsed = urlparse(url)
+    host = parsed.netloc or "unknown-host"
+    last_error = None
+    for attempt in range(1, 4):
+        try:
+            req = Request(
+                url,
+                headers={
+                    "User-Agent": USER_AGENT,
+                    "Accept": "image/*,*/*;q=0.8",
+                    "Connection": "close",
+                },
+            )
+            with urlopen(req, timeout=30) as resp:
+                img_bytes = resp.read()
+            logger.info(f"URL图片加载成功: host={host}, bytes={len(img_bytes)}, attempt={attempt}")
+            return Image.open(io.BytesIO(img_bytes)).convert("RGB")
+        except (HTTPError, URLError, TimeoutError, ValueError, OSError) as e:
+            last_error = e
+            logger.warning(
+                f"URL图片加载失败: host={host}, attempt={attempt}, "
+                f"error={type(e).__name__}: {e}"
+            )
+            if attempt < 3:
+                time.sleep(0.5 * attempt)
+
+    logger.error(f"下载图片失败: {url} — {last_error}")
+    raise last_error
 
 
 def _load_from_base64(b64_str: str) -> Image.Image:

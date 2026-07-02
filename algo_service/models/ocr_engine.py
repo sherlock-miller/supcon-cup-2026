@@ -4,9 +4,13 @@ OCR 文字识别 — EasyOCR (PyTorch)
 """
 import re
 import logging
+import os
 import numpy as np
 from typing import Dict, Any, Optional
 from PIL import Image
+
+from config import EASYOCR_MODEL_DIR, EASYOCR_USER_NETWORK_DIR, ensure_runtime_dirs
+from models.local_fallbacks import ocr_offline
 
 logger = logging.getLogger(__name__)
 
@@ -84,19 +88,31 @@ class OCREngine:
     def __init__(self):
         self.available = False
         self.reader = None
+        self.status_message = "EasyOCR 尚未初始化"
         try:
+            ensure_runtime_dirs()
             import easyocr
-            self.reader = easyocr.Reader(["ch_sim", "en"], gpu=False)
+            allow_download = os.getenv("ALGO_ALLOW_MODEL_DOWNLOAD", "0") == "1"
+            self.reader = easyocr.Reader(
+                ["ch_sim", "en"],
+                gpu=False,
+                model_storage_directory=EASYOCR_MODEL_DIR,
+                user_network_directory=EASYOCR_USER_NETWORK_DIR,
+                download_enabled=allow_download,
+            )
             self.available = True
+            self.status_message = "EasyOCR 引擎就绪"
             logger.info("EasyOCR 引擎就绪")
         except ImportError:
-            logger.warning("EasyOCR 未安装")
+            self.status_message = "EasyOCR 未安装，使用本地离线兜底"
+            logger.warning(self.status_message)
         except Exception as e:
-            logger.error(f"EasyOCR 初始化异常: {e}")
+            self.status_message = f"EasyOCR 初始化异常，使用本地离线兜底: {e}"
+            logger.error(self.status_message)
 
     def predict(self, image: Image.Image) -> Dict[str, Any]:
         if not self.available or self.reader is None:
-            return {"text": ""}
+            return ocr_offline(image)
 
         arr = np.array(image.convert("RGB"))
 
@@ -104,7 +120,7 @@ class OCREngine:
             results = self.reader.readtext(arr)
         except Exception as e:
             logger.error(f"OCR 推理异常: {e}")
-            return {"text": ""}
+            return ocr_offline(image)
 
         # 收集每行文本 + 内联清理
         lines = []
@@ -135,6 +151,8 @@ class OCREngine:
         full_text = " ".join(lines)
         # 合并后再清理一次冒号空格（跨行合并引入的）
         full_text = full_text.replace(': ', ':')
+        if not full_text:
+            return ocr_offline(image)
         return {"text": full_text}
 
     def normalize_text(self, text: str, rules: Optional[Dict[str, Any]]) -> str:

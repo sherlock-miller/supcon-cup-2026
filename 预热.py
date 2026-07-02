@@ -1,24 +1,31 @@
 """
 中控杯 汪汪队 — 一键预热脚本
-============================
-明早开赛前运行此脚本:
-  1. 启动算法服务
-  2. 预热 CLIP + YOLO + OCR 三个模型
-  3. 验证所有接口正确响应
-
-用法: python 预热.py
 """
-import subprocess
-import time
-import json
 import base64
 import io
+import json
+import os
+import subprocess
 import sys
-from urllib.request import urlopen, Request
+import time
+from pathlib import Path
+from urllib.request import Request, urlopen
+
 from PIL import Image
 
-SERVICE_DIR = r"E:\claude code\中控杯\algo_service"
-SAMPLE_DIR = r"E:\claude code\中控杯\sample_images\示例图片"
+ROOT_DIR = Path(__file__).resolve().parent
+SERVICE_DIR = ROOT_DIR / "algo_service"
+SAMPLE_DIR = ROOT_DIR / "file_初赛图像识别示例图片_20260610114326" / "示例图片"
+SERVICE_PYTHON = SERVICE_DIR / ".venv" / "Scripts" / "python.exe"
+DETECT_WEIGHT = SERVICE_DIR / "weights" / "detect_yolov8n.pt"
+YOLO_CONFIG_DIR = SERVICE_DIR / ".runtime" / "ultralytics"
+MPL_CONFIG_DIR = SERVICE_DIR / ".runtime" / "matplotlib"
+HF_HOME_DIR = SERVICE_DIR / ".runtime" / "huggingface"
+HF_HUB_CACHE_DIR = HF_HOME_DIR / "hub"
+TRANSFORMERS_CACHE_DIR = HF_HOME_DIR / "transformers"
+EASYOCR_DIR = SERVICE_DIR / ".runtime" / "easyocr"
+EASYOCR_MODEL_DIR = EASYOCR_DIR / "models"
+EASYOCR_USER_NETWORK_DIR = EASYOCR_DIR / "user_network"
 PORT = 8000
 BASE_URL = f"http://127.0.0.1:{PORT}"
 
@@ -33,14 +40,12 @@ def log(msg):
 
 
 def kill_old_service():
-    """停止旧服务"""
     r = run("netstat -ano | findstr :8000 | findstr LISTENING")
     killed = False
-    for line in r.stdout.strip().split("\n"):
+    for line in r.stdout.strip().splitlines():
         parts = line.split()
         if len(parts) >= 5:
-            pid = parts[-1]
-            run(f"taskkill /F /PID {pid}")
+            run(f"taskkill /F /PID {parts[-1]}")
             killed = True
     if killed:
         log("已停止旧服务进程")
@@ -48,19 +53,49 @@ def kill_old_service():
 
 
 def start_service():
-    """启动算法服务"""
+    if not DETECT_WEIGHT.exists():
+        log(f"ERROR: 未找到检测权重: {DETECT_WEIGHT}")
+        return False
+    if not SAMPLE_DIR.exists():
+        log(f"ERROR: 未找到示例图片目录: {SAMPLE_DIR}")
+        return False
+
+    for path in (
+        YOLO_CONFIG_DIR,
+        MPL_CONFIG_DIR,
+        HF_HOME_DIR,
+        HF_HUB_CACHE_DIR,
+        TRANSFORMERS_CACHE_DIR,
+        EASYOCR_DIR,
+        EASYOCR_MODEL_DIR,
+        EASYOCR_USER_NETWORK_DIR,
+    ):
+        path.mkdir(parents=True, exist_ok=True)
+    service_python = resolve_service_python()
+    env = {
+        **os.environ,
+        "HF_ENDPOINT": "https://hf-mirror.com",
+        "YOLO_CONFIG_DIR": str(YOLO_CONFIG_DIR),
+        "MPLCONFIGDIR": str(MPL_CONFIG_DIR),
+        "HF_HOME": str(HF_HOME_DIR),
+        "HF_HUB_CACHE": str(HF_HUB_CACHE_DIR),
+        "TRANSFORMERS_CACHE": str(TRANSFORMERS_CACHE_DIR),
+        "EASYOCR_MODULE_PATH": str(EASYOCR_DIR),
+        "KMP_DUPLICATE_LIB_OK": "TRUE",
+        "PYTHONUTF8": "1",
+        "PYTHONIOENCODING": "utf-8",
+    }
+    logfile = open(SERVICE_DIR / "server.log", "w", encoding="utf-8")
+
     log("启动算法服务...")
-    env = {"HF_ENDPOINT": "https://hf-mirror.com"}
-    logfile = open(os.path.join(SERVICE_DIR, "server.log"), "w")
     subprocess.Popen(
-        ["C:/Users/86193/anaconda3/python.exe", "-B", "app.py"],
-        cwd=SERVICE_DIR,
-        env={**__import__("os").environ, **env},
+        [str(service_python), "-B", "app.py"],
+        cwd=str(SERVICE_DIR),
+        env=env,
         stdout=logfile,
         stderr=logfile,
     )
-    # 等待服务就绪
-    for _ in range(20):
+    for _ in range(30):
         try:
             urlopen(f"{BASE_URL}/health", timeout=2)
             log("服务已就绪")
@@ -71,127 +106,74 @@ def start_service():
     return False
 
 
+def resolve_service_python():
+    configured = os.getenv("ALGO_PYTHON", "").strip()
+    if configured:
+        return Path(configured)
+    if SERVICE_PYTHON.exists():
+        return SERVICE_PYTHON
+    return Path(sys.executable)
+
+
+def post_infer(task_type, image_payload, meta=None, timeout=180):
+    data = json.dumps({
+        "request_id": f"warmup-{task_type}",
+        "session_id": "warmup",
+        "task_type": task_type,
+        "image": image_payload,
+        "meta": meta or {},
+    }).encode("utf-8")
+    req = Request(f"{BASE_URL}/infer", data=data, headers={"Content-Type": "application/json"})
+    with urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def image_to_base64(image: Image.Image) -> str:
+    buf = io.BytesIO()
+    image.save(buf, format="PNG")
+    return base64.b64encode(buf.getvalue()).decode()
+
+
 def warmup_classify():
-    """预热CLIP分类器"""
     log("预热分类模型(CLIP)...")
     img = Image.new("RGB", (224, 224), color=(80, 140, 200))
-    buf = io.BytesIO()
-    img.save(buf, format="PNG")
-    b64 = base64.b64encode(buf.getvalue()).decode()
-
-    data = json.dumps({
-        "request_id": "warmup-classify",
-        "session_id": "s",
-        "task_type": "classify",
-        "image": {"format": "base64", "data": b64},
-        "meta": {"class_names": ["办公室","公园","街道","商场","厨房","卧室","图书馆","体育馆"]}
-    }).encode()
-
-    req = Request(f"{BASE_URL}/infer", data=data, headers={"Content-Type": "application/json"})
-    start = time.time()
-    r = urlopen(req, timeout=120)
-    elapsed = time.time() - start
-    resp = r.read().decode()
-    ok = '"ok":true' in resp
-    log(f"  分类模型: {'OK' if ok else 'FAIL'} ({elapsed:.0f}s)")
+    resp = post_infer(
+        "classify",
+        {"format": "base64", "data": image_to_base64(img)},
+        {"class_names": ["办公室", "公园", "街道", "商场", "厨房", "卧室", "图书馆", "体育馆"]},
+        timeout=180,
+    )
+    label = (resp.get("result") or {}).get("label")
+    ok = bool(resp.get("ok")) and bool(label)
+    log(f"  分类模型: {'OK' if ok else 'FAIL'}, label={label}")
     return ok
 
 
 def warmup_detect():
-    """预热YOLO检测器"""
     log("预热检测模型(YOLOv8n)...")
-    with open(f"{SAMPLE_DIR}/detect l1.png", "rb") as f:
-        b64 = base64.b64encode(f.read()).decode()
-
-    data = json.dumps({
-        "request_id": "warmup-detect",
-        "session_id": "s",
-        "task_type": "detect",
-        "image": {"format": "base64", "data": b64},
-        "meta": {"coord_mode": "pixel", "class_names": ["人","汽车","自行车","手机","水杯","笔记本电脑","台灯","沙发","狗"]}
-    }).encode()
-
-    req = Request(f"{BASE_URL}/infer", data=data, headers={"Content-Type": "application/json"})
-    start = time.time()
-    r = urlopen(req, timeout=120)
-    elapsed = time.time() - start
-    resp = r.read().decode()
-    count = resp.count('"label"')
-    log(f"  检测模型: 检测到{count}个目标 ({elapsed:.0f}s)")
-    return True
+    b64 = base64.b64encode((SAMPLE_DIR / "detect l1.png").read_bytes()).decode()
+    resp = post_infer(
+        "detect",
+        {"format": "base64", "data": b64},
+        {"coord_mode": "pixel", "class_names": ["人", "汽车", "自行车", "手机", "水杯", "笔记本电脑", "台灯", "沙发", "狗"]},
+        timeout=180,
+    )
+    targets = (resp.get("result") or {}).get("targets", [])
+    health = json.loads(urlopen(f"{BASE_URL}/health", timeout=10).read().decode("utf-8"))
+    detect_ready = health.get("model_status", {}).get("detect_ready", False)
+    ok = bool(resp.get("ok")) and detect_ready
+    log(f"  检测模型: {'OK' if ok else 'FAIL'}, detect_ready={detect_ready}, targets={len(targets)}")
+    return ok
 
 
 def warmup_ocr():
-    """预热PaddleOCR"""
-    log("预热OCR模型(PaddleOCR)...")
-    img = Image.new("RGB", (400, 200), "white")
-    from PIL import ImageDraw
-    draw = ImageDraw.Draw(img)
-    draw.text((30, 80), "电压220V", fill="black")
-    buf = io.BytesIO()
-    img.save(buf, format="PNG")
-    b64 = base64.b64encode(buf.getvalue()).decode()
-
-    data = json.dumps({
-        "request_id": "warmup-ocr",
-        "session_id": "s",
-        "task_type": "ocr",
-        "image": {"format": "base64", "data": b64},
-        "meta": {"language_hint": "zh"}
-    }).encode()
-
-    req = Request(f"{BASE_URL}/infer", data=data, headers={"Content-Type": "application/json"})
-    start = time.time()
-    r = urlopen(req, timeout=180)  # OCR首次加载需更长时间
-    elapsed = time.time() - start
-    resp = r.read().decode()
-    log(f"  OCR模型: OK ({elapsed:.0f}s)")
-    return True
-
-
-def quick_verify():
-    """快速验证三种题型"""
-    log("快速验证...")
-    results = {}
-
-    # classify
-    r = urlopen(f"{BASE_URL}/health")
-    h = json.loads(r.read())
-    results["health"] = h.get("status") == "ok"
-
-    # 三种题型都测一次
-    for task in ["classify", "detect", "ocr"]:
-        try:
-            img = Image.new("RGB", (224, 224), color=(100, 150, 100))
-            buf = io.BytesIO()
-            img.save(buf, format="PNG")
-            b64 = base64.b64encode(buf.getvalue()).decode()
-
-            meta = {}
-            if task == "classify":
-                meta = {"class_names": ["办公室","公园","街道","商场","厨房","卧室","图书馆","体育馆"]}
-            elif task == "detect":
-                meta = {"coord_mode": "pixel", "class_names": ["人","汽车","自行车","手机","水杯","笔记本电脑","台灯","沙发","狗"]}
-            elif task == "ocr":
-                meta = {"language_hint": "zh"}
-
-            data = json.dumps({
-                "request_id": f"verify-{task}",
-                "session_id": "s",
-                "task_type": task,
-                "image": {"format": "base64", "data": b64},
-                "meta": meta
-            }).encode()
-
-            req = Request(f"{BASE_URL}/infer", data=data, headers={"Content-Type": "application/json"})
-            r = urlopen(req, timeout=30)
-            resp = json.loads(r.read())
-            results[task] = resp.get("ok", False)
-        except Exception as e:
-            results[task] = False
-            log(f"  {task}: 异常 - {e}")
-
-    return results
+    log("预热OCR模型(EasyOCR)...")
+    b64 = base64.b64encode((SAMPLE_DIR / "ocr l1.png").read_bytes()).decode()
+    resp = post_infer("ocr", {"format": "base64", "data": b64}, {"language_hint": "zh"})
+    text = (resp.get("result") or {}).get("text", "")
+    ok = bool(resp.get("ok")) and bool(text)
+    log(f"  OCR模型: {'OK' if ok else 'FAIL'}, text={text}")
+    return ok
 
 
 def main():
@@ -204,30 +186,18 @@ def main():
     if not start_service():
         return 1
 
-    # 预热三个模型（首次需下载/加载，耗时较长）
-    warmup_classify()
-    warmup_detect()
-    warmup_ocr()
-
-    # 快速验证
-    log("全部预热完成，验证中...")
-    results = quick_verify()
-
+    results = {
+        "classify": warmup_classify(),
+        "detect": warmup_detect(),
+        "ocr": warmup_ocr(),
+    }
     print("\n" + "=" * 50)
     print("  验证结果:")
     for task, ok in results.items():
-        mark = "[OK]" if ok else "[FAIL]"
-        print(f"    {task}: {mark}")
+        print(f"    {task}: {'[OK]' if ok else '[FAIL]'}")
     print("=" * 50)
-
-    if all(results.values()):
-        print("\n  所有模型就绪！可以开始比赛了！")
-        print(f"  网关地址: {BASE_URL}")
-    else:
-        print("\n  [WARN] 部分模型未就绪，请检查")
-
-    return 0
+    return 0 if all(results.values()) else 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

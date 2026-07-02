@@ -8,9 +8,9 @@ pydantic>=2.5.0
 # 深度学习
 torch>=2.1.0
 torchvision>=0.16.0
+transformers>=4.40.0      # CLIP 场景分类
 ultralytics>=8.0.0      # YOLOv8 目标检测
-paddlepaddle>=2.6.0     # PaddleOCR 底层
-paddleocr>=2.7.0        # 中文 OCR
+easyocr>=1.7.0          # 中英文 OCR
 
 # 图像处理
 Pillow>=10.0.0

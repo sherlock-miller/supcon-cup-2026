@@ -2,14 +2,15 @@
 图像分类模块 — CLIP 零样本场景分类
 无需训练数据，直接匹配中文类别描述
 """
-import torch
 import numpy as np
 from PIL import Image
 from typing import Dict, Any, Optional
 import logging
 import os
+from pathlib import Path
 
-from config import CLASSIFY_LABELS
+from config import CLASSIFY_LABELS, HF_HUB_CACHE_DIR, ensure_runtime_dirs
+from models.local_fallbacks import classify_offline
 
 logger = logging.getLogger(__name__)
 
@@ -63,20 +64,42 @@ class CLIPClassifier:
     """CLIP 零样本场景分类器 — 8类工业/生活场景"""
 
     def __init__(self):
-        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self.device = "cpu"
         self.labels = CLASSIFY_LABELS
         self.model = None
         self.processor = None
         self.text_embeddings = None
+        self.available = False
+        self.status_message = "CLIP 尚未初始化"
         self._init_model()
 
     def _init_model(self):
         try:
+            ensure_runtime_dirs()
+            allow_download = os.getenv("ALGO_ALLOW_MODEL_DOWNLOAD", "0") == "1"
+            if not allow_download and not self._has_local_clip_cache():
+                raise RuntimeError(
+                    "未发现本地 CLIP 缓存；如需赛前下载请设置 ALGO_ALLOW_MODEL_DOWNLOAD=1"
+                )
+
+            import torch
             from transformers import CLIPProcessor, CLIPModel
             model_name = "openai/clip-vit-base-patch32"
+            if not allow_download:
+                os.environ.setdefault("HF_HUB_OFFLINE", "1")
+                os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+            self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
             logger.info(f"加载 CLIP 模型: {model_name}")
-            self.model = CLIPModel.from_pretrained(model_name).to(self.device)
-            self.processor = CLIPProcessor.from_pretrained(model_name)
+            self.model = CLIPModel.from_pretrained(
+                model_name,
+                cache_dir=HF_HUB_CACHE_DIR,
+                local_files_only=not allow_download,
+            ).to(self.device)
+            self.processor = CLIPProcessor.from_pretrained(
+                model_name,
+                cache_dir=HF_HUB_CACHE_DIR,
+                local_files_only=not allow_download,
+            )
             self.model.eval()
 
             # 预计算8类文本嵌入 — 多模板取平均
@@ -94,11 +117,19 @@ class CLIPClassifier:
                     avg_emb = torch.nn.functional.normalize(avg_emb, dim=-1)
                     all_embeddings.append(avg_emb)
             self.text_embeddings = torch.cat(all_embeddings, dim=0)
+            self.available = True
+            self.status_message = f"CLIP 分类器就绪: {model_name}"
             logger.info(f"CLIP 分类器就绪 (device={self.device}, classes={len(self.labels)})")
             self._warmup()
         except Exception as e:
-            logger.error(f"CLIP 加载失败: {e}")
+            self.status_message = f"CLIP 加载失败，使用本地离线兜底: {e}"
+            logger.error(self.status_message)
             self.model = None
+
+    @staticmethod
+    def _has_local_clip_cache() -> bool:
+        cache_root = Path(HF_HUB_CACHE_DIR) / "models--openai--clip-vit-base-patch32" / "snapshots"
+        return cache_root.exists() and any(cache_root.glob("*/config.json"))
 
     def _warmup(self):
         try:
@@ -111,9 +142,10 @@ class CLIPClassifier:
     def predict(self, image: Image.Image) -> Dict[str, Any]:
         """CLIP 零样本分类"""
         if self.model is None:
-            return {"label": self.labels[0], "confidence": 0.0}
+            return classify_offline(image, self.labels)
 
         # 低光照增强
+        import torch
         from utils.image_utils import preprocess_for_classify
         image = preprocess_for_classify(image)
 
