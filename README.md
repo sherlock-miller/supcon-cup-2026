@@ -72,10 +72,10 @@ L1（干净铭牌）和 L2（标准印刷标签）可获得满分。L3（重度�
 
 9个类别：人、汽车、自行车、手机、水杯、笔记本电脑、台灯、沙发、狗
 
-当前问题：YOLO 在平台题库真图上找不到任何目标，返回空结果。兜底占位机制避免了 SCHEMA_MISMATCH 格式错误，但得分为 0。根因可能是：
+当前问题：detect 的首要风险不是字段结构，而是**赛前权重未落地**或**题图 URL 拉取失败**。当前服务已改为显式暴露这些错误，不再返回误导性的占位点。仍需继续关注：
 1. YOLOv8n + COCO 预训练与平台题库分布不匹配
 2. 图片 URL 下载异常（需进一步排查日志）
-3. 模型加载失败导致走空路径
+3. 本地权重缺失或损坏导致 detect 被自动下线
 
 下一步改进方向：换 Grounding DINO 等开放词汇检测模型。
 
@@ -85,7 +85,8 @@ L1（干净铭牌）和 L2（标准印刷标签）可获得满分。L3（重度�
 
 ### 环境要求
 - Python 3.8+
-- 网络需能访问 HuggingFace（否则设 `HF_ENDPOINT=https://hf-mirror.com`）
+- classify 首次加载需能访问 HuggingFace（否则设 `HF_ENDPOINT=https://hf-mirror.com`）
+- detect 赛前需准备本地权重 `algo_service/weights/detect_yolov8n.pt`
 
 ### 安装与启动
 
@@ -97,10 +98,13 @@ cd algo_service
 python -m venv .venv
 .venv\Scripts\activate
 
-# 3. 安装依赖（首次约 5-10 分钟，含模型下载）
+# 3. 安装依赖（首次约 5-10 分钟）
 pip install -r requirements.txt
 
-# 4. 启动服务
+# 4. 赛前准备检测权重（只需一次）
+python ..\准备检测权重.py
+
+# 5. 启动服务
 python app.py
 # 或双击: 启动-汪汪队算法服务.bat
 ```
@@ -123,6 +127,8 @@ python ..\预热.py
 python ..\基准测试.py
 ```
 
+`detect` 基准测试会同时覆盖 `base64` 和 `url` 两种输入链路，用本地临时静态服务模拟平台题图 URL。
+
 ---
 
 ## API 接口（与平台契约严格一致）
@@ -132,6 +138,8 @@ python ..\基准测试.py
 ```json
 {"status": "ok", "supported_tasks": ["classify", "ocr", "detect"]}
 ```
+
+当本地缺少 `weights/detect_yolov8n.pt` 时，`supported_tasks` 会动态降为 `["classify", "ocr"]`，避免平台误判 detect 已接入。
 
 ### POST /infer
 

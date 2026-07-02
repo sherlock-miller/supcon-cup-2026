@@ -34,6 +34,15 @@ pip install -r requirements.txt -q --disable-pip-version-check
 :: 创建权重目录
 if not exist "weights" mkdir weights
 
+:: 检查检测权重
+if exist "weights\detect_yolov8n.pt" (
+    echo [检查] 已发现检测权重: weights\detect_yolov8n.pt
+) else (
+    echo [警告] 未发现检测权重: weights\detect_yolov8n.pt
+    echo [提示] detect 将不会出现在 /health.supported_tasks 中
+    echo [提示] 请先运行根目录的 准备检测权重.py 再比赛
+)
+
 :: 启动服务
 echo.
 echo [启动] 算法服务: http://127.0.0.1:8000

@@ -67,3 +67,6 @@ MODEL_LAZY_LOAD = True  # 首次请求时加载模型
 MODEL_DIR = os.path.join(os.path.dirname(__file__), "weights")
 CLASSIFY_MODEL_PATH = os.path.join(MODEL_DIR, "classify_resnet50.pth")
 DETECT_MODEL_PATH = os.path.join(MODEL_DIR, "detect_yolov8n.pt")
+DETECT_MODEL_URL = (
+    "https://github.com/ultralytics/assets/releases/download/v8.4.0/yolov8n.pt"
+)

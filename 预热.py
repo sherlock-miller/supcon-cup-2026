@@ -8,17 +8,21 @@
 
 用法: python 预热.py
 """
-import subprocess
-import time
-import json
 import base64
 import io
+import json
+import os
+from pathlib import Path
+import subprocess
 import sys
+import time
 from urllib.request import urlopen, Request
 from PIL import Image
 
-SERVICE_DIR = r"E:\claude code\中控杯\algo_service"
-SAMPLE_DIR = r"E:\claude code\中控杯\sample_images\示例图片"
+ROOT_DIR = Path(__file__).resolve().parent
+SERVICE_DIR = ROOT_DIR / "algo_service"
+SAMPLE_DIR = ROOT_DIR / "file_初赛图像识别示例图片_20260610114326" / "示例图片"
+DETECT_WEIGHT_PATH = SERVICE_DIR / "weights" / "detect_yolov8n.pt"
 PORT = 8000
 BASE_URL = f"http://127.0.0.1:{PORT}"
 
@@ -32,41 +36,36 @@ def log(msg):
     sys.stdout.flush()
 
 
-def kill_old_service():
-    """停止旧服务"""
-    r = run("netstat -ano | findstr :8000 | findstr LISTENING")
-    killed = False
-    for line in r.stdout.strip().split("\n"):
-        parts = line.split()
-        if len(parts) >= 5:
-            pid = parts[-1]
-            run(f"taskkill /F /PID {pid}")
-            killed = True
-    if killed:
-        log("已停止旧服务进程")
-        time.sleep(2)
+def service_online() -> bool:
+    try:
+        urlopen(f"{BASE_URL}/health", timeout=2)
+        return True
+    except Exception:
+        return False
 
 
 def start_service():
     """启动算法服务"""
+    if service_online():
+        log("检测到已有服务在线，复用现有实例")
+        return True
+
     log("启动算法服务...")
     env = {"HF_ENDPOINT": "https://hf-mirror.com"}
-    logfile = open(os.path.join(SERVICE_DIR, "server.log"), "w")
+    logfile = open(SERVICE_DIR / "server.log", "w")
     subprocess.Popen(
-        ["C:/Users/86193/anaconda3/python.exe", "-B", "app.py"],
+        [sys.executable, "-B", "app.py"],
         cwd=SERVICE_DIR,
-        env={**__import__("os").environ, **env},
+        env={**os.environ, **env},
         stdout=logfile,
         stderr=logfile,
     )
     # 等待服务就绪
     for _ in range(20):
-        try:
-            urlopen(f"{BASE_URL}/health", timeout=2)
+        if service_online():
             log("服务已就绪")
             return True
-        except Exception:
-            time.sleep(1)
+        time.sleep(1)
     log("ERROR: 服务启动超时")
     return False
 
@@ -100,7 +99,7 @@ def warmup_classify():
 def warmup_detect():
     """预热YOLO检测器"""
     log("预热检测模型(YOLOv8n)...")
-    with open(f"{SAMPLE_DIR}/detect l1.png", "rb") as f:
+    with open(SAMPLE_DIR / "detect l1.png", "rb") as f:
         b64 = base64.b64encode(f.read()).decode()
 
     data = json.dumps({
@@ -115,8 +114,11 @@ def warmup_detect():
     start = time.time()
     r = urlopen(req, timeout=120)
     elapsed = time.time() - start
-    resp = r.read().decode()
-    count = resp.count('"label"')
+    resp = json.loads(r.read())
+    if not resp.get("ok", False):
+        log(f"  检测模型: FAIL ({resp.get('message', '未知错误')})")
+        return False
+    count = len(resp.get("result", {}).get("targets", []))
     log(f"  检测模型: 检测到{count}个目标 ({elapsed:.0f}s)")
     return True
 
@@ -200,7 +202,13 @@ def main():
     print(f"  时间: {time.strftime('%Y-%m-%d %H:%M:%S')}")
     print("=" * 50)
 
-    kill_old_service()
+    if DETECT_WEIGHT_PATH.exists():
+        size_mb = DETECT_WEIGHT_PATH.stat().st_size / (1024 * 1024)
+        log(f"已发现检测权重: {DETECT_WEIGHT_PATH.name} ({size_mb:.1f} MB)")
+    else:
+        log(f"[WARN] 未发现检测权重: {DETECT_WEIGHT_PATH}")
+        log("[WARN] detect 将不会出现在 /health.supported_tasks 中")
+
     if not start_service():
         return 1
 

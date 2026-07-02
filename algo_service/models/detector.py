@@ -1,16 +1,20 @@
 """
 目标检测模块 — 9类工业场景目标检测
-使用 YOLOv8n (COCO预训练) + 台灯辅助检测
+使用本地 YOLOv8n 权重 + 台灯辅助检测
 判分逻辑: 类别正确 + 中心点落入参考框 → 命中
 """
-import torch
-import numpy as np
-from PIL import Image
-from typing import Dict, Any, List, Optional
 import logging
 import os
+import shutil
+import tempfile
+import threading
+from typing import Any, Dict, Optional
+from urllib.request import Request, urlopen
 
-from config import DETECT_LABELS, DETECT_MODEL_PATH
+from PIL import Image
+import torch
+
+from config import DETECT_MODEL_PATH, DETECT_MODEL_URL
 
 logger = logging.getLogger(__name__)
 
@@ -37,30 +41,64 @@ IOU_THRESHOLD = 0.40
 
 
 class ObjectDetector:
-    """YOLOv8n + 台灯启发式检测"""
+    """本地 YOLOv8n + 台灯启发式检测"""
 
     def __init__(self, model_path: str = DETECT_MODEL_PATH):
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         self.model = None
+        self.available = False
+        self.predict_lock = threading.Lock()
+        self.status_message = ""
+        self.warmed_up = False
+        self.model_path = model_path
         self._init_model(model_path)
 
     def _init_model(self, model_path: str):
+        if not os.path.exists(model_path):
+            self.status_message = (
+                f"未发现检测权重: {model_path}。"
+                "请先将 detect_yolov8n.pt 放到 algo_service/weights/，"
+                "或运行准备检测权重.py 赛前下载。"
+            )
+            logger.warning(self.status_message)
+            return
+
         try:
             from ultralytics import YOLO
-            if os.path.exists(model_path):
-                self.model = YOLO(model_path)
-                logger.info(f"加载本地检测模型: {model_path}")
-            else:
-                logger.info("下载 YOLOv8n COCO 预训练模型...")
-                self.model = YOLO("yolov8n.pt")
+            self.model = YOLO(model_path)
+            logger.info(f"加载本地检测模型: {model_path}")
             self.model.to(self.device)
-            logger.info(f"YOLOv8n 检测模型就绪 (device={self.device})")
+            self._warmup_model()
+            self.available = True
+            self.status_message = f"检测模型就绪: {model_path}"
+            logger.info(
+                f"YOLOv8n 检测模型就绪 (device={self.device}, warmed_up={self.warmed_up})"
+            )
         except ImportError:
-            logger.error("ultralytics 未安装，检测功能不可用")
+            self.status_message = "ultralytics 未安装，检测功能不可用"
+            logger.error(self.status_message)
             self.model = None
         except Exception as e:
-            logger.error(f"加载检测模型失败: {e}")
+            self.status_message = f"加载检测模型失败: {e}"
+            logger.error(self.status_message)
             self.model = None
+
+    def _warmup_model(self):
+        """首次串行预热，避免并发请求同时触发 YOLO 内部 setup/fuse。"""
+        if self.model is None or self.warmed_up:
+            return
+
+        dummy = Image.new("RGB", (640, 640), color=(127, 127, 127))
+        with self.predict_lock:
+            # 用与正式推理一致的入口完成 predictor 初始化
+            self.model(
+                dummy,
+                conf=CONF_THRESHOLD,
+                iou=IOU_THRESHOLD,
+                verbose=False,
+            )
+            self.warmed_up = True
+            logger.info("检测模型预热完成")
 
     def predict(
         self,
@@ -68,32 +106,27 @@ class ObjectDetector:
         meta: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
         """目标检测推理"""
-        targets = []
-        raw_results = None
+        if not self.available or self.model is None:
+            raise RuntimeError(self.status_message or "检测模型未就绪")
 
-        # 1. YOLOv8 主检测（8/9类）
-        if self.model is not None:
-            targets, raw_results = self._yolo_detect(image, meta)
+        with self.predict_lock:
+            targets = []
 
-        # 2. 台灯辅助检测（如果 class_names 包含台灯或未指定）
-        class_names = None
-        if meta and isinstance(meta.get("class_names"), list):
-            class_names = set(meta["class_names"])
+            # 1. YOLOv8 主检测（8/9类）
+            targets, _ = self._yolo_detect(image, meta)
 
-        if class_names is None or LAMP_CLASS in class_names:
-            from utils.image_utils import detect_lamp_regions
-            lamps = detect_lamp_regions(image)
-            targets.extend(lamps)
+            # 2. 台灯辅助检测（如果 class_names 包含台灯或未指定）
+            class_names = None
+            if meta and isinstance(meta.get("class_names"), list):
+                class_names = set(meta["class_names"])
 
-        # 按置信度降序
-        targets.sort(key=lambda t: t["score"], reverse=True)
+            if class_names is None or LAMP_CLASS in class_names:
+                from utils.image_utils import detect_lamp_regions
+                lamps = detect_lamp_regions(image)
+                targets.extend(lamps)
 
-        # 兜底：空结果时返回占位target，避免平台SCHEMA_MISMATCH
-        # 中心点放在图中央，大概率不在任何参考框内→0分但不报格式错
-        if not targets and class_names:
-            w, h = image.size
-            fallback_label = list(class_names)[0]
-            targets.append({"label": fallback_label, "cx": float(w/2), "cy": float(h/2), "score": 0.01})
+            # 按置信度降序
+            targets.sort(key=lambda t: t["score"], reverse=True)
 
         return {"targets": targets}
 
@@ -144,10 +177,62 @@ class ObjectDetector:
 
 # 全局单例
 _detector: Optional[ObjectDetector] = None
+_detector_lock = threading.Lock()
 
 
 def get_detector() -> ObjectDetector:
     global _detector
     if _detector is None:
-        _detector = ObjectDetector()
+        with _detector_lock:
+            if _detector is None:
+                _detector = ObjectDetector()
     return _detector
+
+
+def get_detector_health_status(model_path: str = DETECT_MODEL_PATH) -> tuple[bool, str]:
+    """返回 detect 当前是否应在 /health 中声明可用。"""
+    global _detector
+
+    if _detector is not None:
+        return _detector.available, _detector.status_message
+
+    if not os.path.exists(model_path):
+        return False, f"未发现检测权重: {model_path}"
+
+    try:
+        import ultralytics  # noqa: F401
+    except ImportError:
+        return False, "ultralytics 未安装，detect 当前不可用"
+
+    return True, f"检测权重已发现: {model_path}"
+
+
+def download_detector_weights(
+    target_path: str = DETECT_MODEL_PATH,
+    source_url: str = DETECT_MODEL_URL,
+) -> str:
+    """赛前辅助：手动下载检测权重到本地。"""
+    os.makedirs(os.path.dirname(target_path), exist_ok=True)
+
+    req = Request(
+        source_url,
+        headers={"User-Agent": "Mozilla/5.0"},
+    )
+    tmp_path = None
+
+    try:
+        with urlopen(req, timeout=120) as resp:
+            with tempfile.NamedTemporaryFile(
+                delete=False,
+                dir=os.path.dirname(target_path),
+                suffix=".part",
+            ) as tmp_file:
+                shutil.copyfileobj(resp, tmp_file)
+                tmp_path = tmp_file.name
+        os.replace(tmp_path, target_path)
+        logger.info(f"检测权重已下载到: {target_path}")
+        return target_path
+    except Exception:
+        if tmp_path and os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise
