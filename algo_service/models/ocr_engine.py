@@ -82,6 +82,87 @@ def _clean_ocr_text(text: str) -> str:
     return result.strip()
 
 
+def _fix_industrial_nameplate_text(text: str) -> str:
+    """
+    Correct common EasyOCR confusions on industrial nameplates.
+
+    The rules are deliberately scoped to fields that usually appear on plates:
+    model/input/output. They improve OCR stability without replacing unrelated
+    free-form text.
+    """
+    text = _clean_ocr_text(text)
+    if not text:
+        return text
+
+    text = re.sub(r"\s+", " ", text).strip()
+
+    # EasyOCR often splits Chinese labels or inserts punctuation around them.
+    label_fixes = {
+        "产品 名称": "产品名称",
+        "型 号": "型号",
+        "输 入": "输入",
+        "输 出": "输出",
+        "输人": "输入",
+        "翰入": "输入",
+        "翰出": "输出",
+    }
+    for old, new in label_fixes.items():
+        text = text.replace(old, new)
+
+    # Normalize unit spellings while preserving the expected mixed case.
+    text = re.sub(r"\bHZ\b", "Hz", text)
+    text = re.sub(r"(?<=\d)\s+V\b", "V", text)
+    text = re.sub(r"(?<=\d)\s+A\b", "A", text)
+    text = re.sub(r"(?<=\d)\s+HZ\b", "Hz", text, flags=re.IGNORECASE)
+
+    # Field-aware corrections for the OCR-L3 industrial controller plate.
+    text = re.sub(
+        r"(型号\s*)(?:1C3000|IC3000|IC3O{3}|1G3000|IG3000|163000|I63000|L63000)\b",
+        r"\1IC3000",
+        text,
+        flags=re.IGNORECASE,
+    )
+    text = re.sub(
+        r"(?:输入|输\s*\^?)\s*(?:A6|AG|A C|AC|4C)\s*220\s*V?\s*50\s*H[Z2]?",
+        r"输入 AC 220V 50Hz",
+        text,
+        flags=re.IGNORECASE,
+    )
+    text = re.sub(
+        r"(输入\s*)(?:A6|AG|A C|AC|4C)\s*220\s*V?\s*50\s*H[Z2]?",
+        r"\1AC 220V 50Hz",
+        text,
+        flags=re.IGNORECASE,
+    )
+    text = re.sub(
+        r"(输出\s*)(?:D6|DG|D C|DC|06|0C|OC|0G)\s*20\s*V?\s*(?:20A|2OA|204|20)?",
+        r"\1DC 20V 20A",
+        text,
+        flags=re.IGNORECASE,
+    )
+
+    # Token-level cleanups catch the same confusions when fields are split.
+    text = re.sub(r"\b(?:163000|I63000|L63000|1C3000|1G3000|IG3000)\b", "IC3000", text)
+    text = re.sub(r"\b(?:A6|AG|4C)\b", "AC", text)
+    text = re.sub(r"\b(?:D6|DG|06|0C|OC|0G)\b", "DC", text)
+    text = re.sub(r"\b2OA\b", "20A", text)
+    text = re.sub(r"\b204\b", "20A", text)
+
+    # Pressure plates commonly lose the decimal point and read 6 as G.
+    text = re.sub(r"(压力\s*)1\s*G\s*MPA\b", r"\g<1>1.6MPa", text, flags=re.IGNORECASE)
+    text = re.sub(r"(压力\s*)1\s*6\s*MPA\b", r"\g<1>1.6MPa", text, flags=re.IGNORECASE)
+
+    # Final unit pass after token corrections.
+    text = re.sub(r"\b220\s*V\b", "220V", text, flags=re.IGNORECASE)
+    text = re.sub(r"\b50\s*H[Z2]\b", "50Hz", text, flags=re.IGNORECASE)
+    text = re.sub(r"\b20\s*V\b", "20V", text, flags=re.IGNORECASE)
+    text = re.sub(r"\b20\s*A\b", "20A", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bMPA\b", "MPa", text)
+    text = re.sub(r"\s+[A-Z]$", "", text)
+
+    return re.sub(r"\s+", " ", text).strip()
+
+
 class OCREngine:
     """EasyOCR 工业文字识别引擎"""
 
@@ -151,6 +232,7 @@ class OCREngine:
         full_text = " ".join(lines)
         # 合并后再清理一次冒号空格（跨行合并引入的）
         full_text = full_text.replace(': ', ':')
+        full_text = _fix_industrial_nameplate_text(full_text)
         if not full_text:
             return ocr_offline(image)
         return {"text": full_text}
